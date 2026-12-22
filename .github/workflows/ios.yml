@@ -1,0 +1,39 @@
+name: iOS unsigned IPA
+# Manual only: Mac minutes on a private repo come out of a small monthly allowance.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npx expo prebuild --platform ios
+      - name: Build without signing
+        run: |
+          xcodebuild -workspace ios/AudioSpike.xcworkspace -scheme AudioSpike \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Check and package
+        run: |
+          APP=build/Build/Products/Release-iphoneos/AudioSpike.app
+          plutil -extract UIBackgroundModes json -o - "$APP/Info.plist" | grep -q '"audio"'
+          test -f "$APP/main.jsbundle"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry AudioSpike.ipa Payload
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AudioSpike
+          path: AudioSpike.ipa
+          if-no-files-found: error
+          retention-days: 7
