@@ -13,6 +13,8 @@ export interface Scenario {
   label: string;
   title: string;
   loop: 'none' | 'single' | 'all';
+  /** Save clips a few ahead of the one playing, instead of queueing them all. */
+  ahead?: boolean;
   clips: Clip[];
 }
 
@@ -26,6 +28,9 @@ const surah = (number: number, verses: number): Clip[] =>
   Array.from({ length: verses }, (_, i) => clip(number, i + 1));
 
 const ikhlas = surah(112, 4);
+
+/** The whole surah as one file, as some reciters are only available. */
+const wholeBaqarah: Clip = { surah: 2, ayah: 0, url: 'https://download.quranicaudio.com/quran/mishaari_raashid_al_3afaasee/002.mp3' };
 
 export const SCENARIOS: readonly Scenario[] = [
   { id: 'yasin', label: 'Tests 1, 3, 4, 5, 8, 9: Ya-Sin (83 verses)', title: 'Ya-Sin', loop: 'none', clips: surah(36, 83) },
@@ -47,4 +52,6 @@ export const SCENARIOS: readonly Scenario[] = [
     // Ya-Sin has no verse 999, so this address answers 404.
     clips: [ikhlas[0], ikhlas[1], clip(36, 999), ikhlas[2], ikhlas[3]],
   },
+  { id: 'ahead', label: 'Test 10: Al-Baqarah, saved 5 verses ahead', title: 'Al-Baqarah ahead', loop: 'none', ahead: true, clips: surah(2, 286) },
+  { id: 'whole', label: 'Test 11: Al-Baqarah as one file (121 MB)', title: 'Al-Baqarah one file', loop: 'none', clips: [wholeBaqarah] },
 ];

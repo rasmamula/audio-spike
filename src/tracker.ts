@@ -11,6 +11,8 @@ export interface Status {
   playing: boolean;
   isBuffering: boolean;
   didJustFinish: boolean;
+  /** How many clips the player holds. Fewer than the full list while clips are still being added. */
+  trackCount?: number;
   error?: unknown;
 }
 
@@ -96,7 +98,8 @@ export class Tracker {
     if (s.didJustFinish && !this.finished) {
       this.finished = true;
       if (!this.heard) this.markSilent(this.index);
-      this.log(this.summary('FINISHED'));
+      const more = s.trackCount !== undefined && s.trackCount < this.labels.length;
+      this.log(more ? `RAN OUT after ${this.label(this.index)}: no more saved clips` : this.summary('FINISHED'));
     }
   }
 

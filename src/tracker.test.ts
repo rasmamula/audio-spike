@@ -24,6 +24,15 @@ test('a clean run reports every clip and the gaps', () => {
   assert.deepEqual(h.lines, ['playing #1 v1', 'playing #2 v2, gap 0ms', 'playing #3 v3, gap 120ms', 'FINISHED: 3 of 3 clips played.']);
 });
 
+test('running out of saved clips is not reported as finished, and the wait is measured', () => {
+  const h = harness(2);
+  h.whole(0, 0);
+  h.send(5000, { currentTime: 0, playing: false, didJustFinish: true, trackCount: 1 });
+  for (let ms = 5500; ms <= 34_500; ms += 500) h.send(ms, { currentTime: 0, playing: false, trackCount: 1 });
+  h.whole(1, 35_000);
+  assert.deepEqual(h.lines, ['playing #1 v1', 'RAN OUT after #1 v1: no more saved clips', 'playing #2 v2, gap 30000ms']);
+});
+
 test('a clip that becomes current but never sounds is reported', () => {
   const h = harness(3);
   h.whole(0, 0);

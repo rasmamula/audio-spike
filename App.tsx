@@ -3,8 +3,10 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, ScrollView, Share, StyleSheet, Switch, Text, View } from 'react-native';
 
+import { Feeder } from './src/feeder';
+import { allowNotices, notice } from './src/notify';
 import { SCENARIOS, type Scenario } from './src/scenarios';
-import { appendLog, clearLog, downloadClips, readLog } from './src/storage';
+import { appendLog, clearAhead, clearLog, downloadAhead, downloadClips, readLog } from './src/storage';
 import { Tracker, type Status } from './src/tracker';
 
 interface Run {
@@ -13,6 +15,9 @@ interface Run {
   tracker: Tracker;
   unsubscribe: () => void;
 }
+
+/** Small on purpose: about a minute of audio, so a lost connection is quick to test. */
+const AHEAD = 5;
 
 const stamp = (): string => {
   const d = new Date();
@@ -65,12 +70,20 @@ export default function App() {
 
   async function start(scenario: Scenario) {
     stop();
-    log(`START ${scenario.title}, ${downloaded ? 'downloaded' : 'streaming'}, ${Platform.OS} ${Platform.Version ?? ''}`);
+    const ahead = !!scenario.ahead;
+    log(`START ${scenario.title}, ${ahead ? 'saving ahead' : downloaded ? 'downloaded' : 'streaming'}, ${Platform.OS} ${Platform.Version ?? ''}`);
     let urls = scenario.clips.map((c) => c.url);
-    if (downloaded) {
+    if (ahead) {
+      clearAhead();
+      try {
+        log(`notices ${(await allowNotices()) ? 'allowed' : 'not allowed'}`);
+      } catch (e) {
+        log(`ERROR notices: ${errorText(e)}`);
+      }
+    } else if (downloaded) {
       try {
         setBusy('Downloading…');
-        urls = await downloadClips(scenario.clips, (done, total) => setBusy(`Downloading ${done} of ${total}`));
+        urls = await downloadClips(scenario.clips, (text) => setBusy(`Downloading ${text}`));
       } catch (e) {
         log(`ERROR ${errorText(e)}`);
         return;
@@ -79,18 +92,58 @@ export default function App() {
       }
     }
 
-    const names = scenario.clips.map((c) => `${c.surah}:${c.ayah}`);
+    const names = scenario.clips.map((c) => `${c.surah}:${c.ayah || 'whole'}`);
     const metadata = (i: number) => ({ title: `${scenario.title} ${names[i]}`, artist: 'Mishari al-Afasy', albumTitle: `Clip ${i + 1} of ${names.length}` });
     const tracker = new Tracker(names, log);
     const before = Date.now();
-    const playlist = createAudioPlaylist({ sources: urls.map((uri) => ({ uri })), loop: scenario.loop, updateInterval: 250 });
-    log(`queue of ${urls.length} created in ${Date.now() - before}ms`);
+    const playlist = createAudioPlaylist({ sources: ahead ? [] : urls.map((uri) => ({ uri })), loop: scenario.loop, updateInterval: 250 });
+    log(ahead ? `saving ${AHEAD} clips ahead` : `queue of ${urls.length} created in ${Date.now() - before}ms`);
+
+    // Set when the player used up every saved clip, so the next one has to be started.
+    let ranOut = false;
+    const tell = (title: string, body: string) => {
+      log(`NOTICE ${title}: ${body}`);
+      notice(title, body).catch((e) => log(`ERROR notice: ${errorText(e)}`));
+    };
+    const feeder = new Feeder({
+      count: ahead ? scenario.clips.length : 0,
+      ahead: AHEAD,
+      retryMs: 3000,
+      fetchClip: (i) => downloadAhead(scenario.clips[i]),
+      onReady: (i, uri) => {
+        log(`saved #${i + 1} ${names[i]}`);
+        playlist.add({ uri });
+        if (i === 0) playlist.play();
+        else if (ranOut) {
+          ranOut = false;
+          log(`starting again at #${i + 1} ${names[i]}`);
+          // On web the finished clip is still current; on iOS the added one already is.
+          if (Platform.OS === 'web') playlist.next();
+          playlist.play();
+        }
+      },
+      onLost: (i, last, reason) => {
+        log(`LOST CONNECTION saving #${i + 1} ${names[i]}: ${reason}`);
+        tell('Connection lost', last < 0 ? 'Waiting for the internet.' : `Playback will stop after verse ${names[last]}.`);
+      },
+      onRecovered: (i, failures) => {
+        log(`connection back at #${i + 1} ${names[i]} after ${failures} failed tries`);
+        tell('Connection is back', 'Playback will continue.');
+      },
+    });
 
     const onStatus = playlist.addListener('playlistStatusUpdate', (s) => {
       tracker.update(s, Date.now());
       setStatus(s);
+      if (ahead && s.didJustFinish && s.trackCount < names.length && !ranOut) {
+        ranOut = true;
+        tell('Playback stopped', `Stopped after verse ${names[s.trackCount - 1]}. No internet.`);
+      }
     });
-    const onTrack = playlist.addListener('trackChanged', ({ currentIndex }) => playlist.updateLockScreenMetadata(metadata(currentIndex)));
+    const onTrack = playlist.addListener('trackChanged', ({ currentIndex }) => {
+      feeder.setCurrent(currentIndex);
+      playlist.updateLockScreenMetadata(metadata(currentIndex));
+    });
     // Events alone can miss a pause, so sample the player too.
     const sampler = setInterval(() => {
       const s = playlist.currentStatus;
@@ -102,6 +155,7 @@ export default function App() {
       playlist,
       tracker,
       unsubscribe: () => {
+        feeder.stop();
         clearInterval(sampler);
         onStatus.remove();
         onTrack.remove();
@@ -109,7 +163,8 @@ export default function App() {
     };
     setActiveId(scenario.id);
     playlist.setActiveForLockScreen(true, metadata(0), { showNextTrack: true, showPreviousTrack: true });
-    playlist.play();
+    if (ahead) void feeder.run();
+    else playlist.play();
   }
 
   const act = (name: string, fn: (p: AudioPlaylist) => void) => () => {
@@ -164,7 +219,7 @@ export default function App() {
       </View>
       <ScrollView style={styles.log}>
         {lines.slice(-200).reverse().map((l, i) => (
-          <Text key={lines.length - i} style={/ERROR|NOT PLAYED/.test(l) ? styles.bad : styles.line}>
+          <Text key={lines.length - i} style={/ERROR|NOT PLAYED|LOST|RAN OUT/.test(l) ? styles.bad : styles.line}>
             {l}
           </Text>
         ))}
@@ -182,12 +237,12 @@ function Button(p: { label: string; onPress: () => void; disabled?: boolean; sel
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: '#fff', paddingTop: 60, paddingHorizontal: 16, gap: 10 },
-  title: { fontSize: 22, fontWeight: '700' },
+  page: { flex: 1, backgroundColor: '#fff', paddingTop: 56, paddingHorizontal: 16, gap: 8 },
+  title: { fontSize: 20, fontWeight: '700' },
   now: { fontSize: 16, minHeight: 40 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   list: { gap: 6 },
-  button: { borderWidth: 1, borderColor: '#888', borderRadius: 8, paddingVertical: 10, paddingHorizontal: 12 },
+  button: { borderWidth: 1, borderColor: '#888', borderRadius: 8, paddingVertical: 7, paddingHorizontal: 12 },
   selected: { backgroundColor: '#1c4e80', borderColor: '#1c4e80' },
   selectedText: { color: '#fff' },
   disabled: { opacity: 0.4 },
